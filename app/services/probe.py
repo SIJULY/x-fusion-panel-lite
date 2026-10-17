@@ -304,6 +304,11 @@ async def probe_push_data(request: Request):
             return Response("Invalid Token", 403)
 
         target_server = next((s for s in SERVERS_CACHE if s['url'] == server_url), None)
+        if not target_server and server_url:
+            # IP 自动跟随改过 url 后，agent 仍上报装探针时烧进去的旧 url
+            target_server = next(
+                (s for s in SERVERS_CACHE if server_url in (s.get('_prev_urls') or [])), None
+            )
         if not target_server:
             try:
                 push_ip = server_url.split('://')[-1].split(':')[0]
@@ -334,6 +339,13 @@ async def probe_push_data(request: Request):
             data['status'] = 'online'
             data['last_updated'] = time.time()
             PROBE_DATA_CACHE[target_server['url']] = data
+
+            # 推送源 IP 和面板记录的 IP 不一致 = VPS 换 IP 了，后台校验后自动跟随
+            try:
+                from app.services.ip_follow import maybe_follow_ip_change
+                maybe_follow_ip_change(target_server, request)
+            except Exception as e:
+                logger.warning(f"⚠️ [IP自动跟随] 检测跳过: {e}")
 
             if 'xui_data' in data and isinstance(data['xui_data'], list):
                 raw_nodes = data['xui_data']

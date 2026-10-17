@@ -5,7 +5,8 @@ from app.core.logging import logger
 from app.core.state import SERVERS_CACHE
 from app.services.cloudflare import CloudflareHandler
 from app.services.domain_sync import sync_server_domain_ip
-from app.storage.repositories import save_servers, save_subs
+from app.services.custom_node_sync import sync_all_custom_node_hosts
+from app.storage.repositories import save_servers, save_single_server, save_subs
 from app.utils.network import is_ip_literal, resolve_domain_ip
 
 
@@ -71,6 +72,15 @@ async def job_sync_domain_ips():
     注意：如果该记录开启了 Cloudflare 橙云代理，普通 DNS 解析到的是 Cloudflare 边缘 IP，
     不是源站 IP，因此预检查会长期“不一致”，仍需要调用 Cloudflare API 才能知道真实源站 IP。
     """
+    # 纯内存操作、零网络开销：先把所有服务器名下一键部署节点（Hy2/Snell 等）
+    # 链接里的 IP 校正到服务器当前 IP。这一步不依赖 Cloudflare 主域名，
+    # 覆盖「在 VPS 后台换了 IP、只在面板里改了 SSH 主机」这类场景
+    touched = sync_all_custom_node_hosts()
+    if touched:
+        for srv in touched:
+            await save_single_server(srv)
+        logger.info(f"✅ [自定义节点IP同步] 已校正 {len(touched)} 台服务器的一键部署节点链接")
+
     targets = [
         s for s in SERVERS_CACHE
         if isinstance(s, dict) and str(s.get('cf_primary_domain') or '').strip()

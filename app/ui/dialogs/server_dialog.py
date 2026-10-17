@@ -129,6 +129,16 @@ async def save_server_config(server_data, is_add=True, idx=None):
             safe_notify("目标不存在", "negative")
             return False
 
+    # SSH 主机 / url 的 IP 可能刚被改过：把一键部署出来的自定义节点（Hy2 等）
+    # 链接里写死的旧 IP 一并校正，否则节点会继续指向旧 IP 而不通
+    try:
+        from app.services.custom_node_sync import sync_custom_node_hosts
+        sync_custom_node_hosts(server_data)
+        if not is_add and idx is not None and 0 <= idx < len(SERVERS_CACHE):
+            sync_custom_node_hosts(SERVERS_CACHE[idx])
+    except Exception as e:
+        logger.warning(f"⚠️ [自定义节点IP同步] 保存服务器时跳过: {e}")
+
     await save_single_server(server_data)
     logger.debug(f"[SaveServerDialog] save_single_server done | servers_after={len(SERVERS_CACHE)} rows_refs={len(SIDEBAR_UI_REFS.get('rows', {}))} group_refs={len(SIDEBAR_UI_REFS.get('groups', {}))}")
 

@@ -618,6 +618,7 @@ async def load_probe_settings_page():
                             ADMIN_CONFIG['manager_base_url'] = url_val
                         ADMIN_CONFIG['tg_bot_token'] = tg_token.value.strip()
                         ADMIN_CONFIG['tg_chat_id'] = tg_id.value.strip()
+                        ADMIN_CONFIG['auto_follow_ip'] = bool(auto_follow_switch.value)
                         try:
                             ADMIN_CONFIG['probe_push_interval'] = int(interval_select.value or PUSH_INTERVAL_DEFAULT)
                         except (TypeError, ValueError):
@@ -663,6 +664,18 @@ async def load_probe_settings_page():
 
                     interval_select.on_value_change(lambda _: describe_interval())
                     describe_interval()
+
+                with ui.column().classes(section_cls):
+                    ui.label('🔄 IP 变更自动跟随').classes(title_cls)
+                    ui.label(
+                        'VPS 换 IP 后，探针推送的源地址会和面板记录的不一致。开启后面板会自动校验'
+                        '（新 IP 的 SSH 端口通、旧 IP 不通），再更新服务器地址、Cloudflare A 记录、'
+                        '订阅节点引用，以及一键部署的 Hy2 / Snell / XHTTP 节点链接。'
+                        '客户端刷新订阅即可拿到新 IP。需要探针在线；经过 CDN / 代理上报时请关闭。'
+                    ).classes('text-xs text-slate-500')
+                    auto_follow_switch = ui.switch(
+                        '自动跟随 VPS 的 IP 变化', value=bool(ADMIN_CONFIG.get('auto_follow_ip', True))
+                    )
 
                 with ui.column().classes(section_cls):
                     ui.label('🔄 批量更新探针').classes(title_cls)
@@ -820,6 +833,18 @@ def open_probe_settings_dialog_legacy():
                     ).classes('text-[11px] text-slate-500 mt-1')
 
                 with ui.column().classes('w-full'):
+                    ui.label('🔄 IP 变更自动跟随').classes('text-sm font-black text-slate-200' if theme['is_dark'] else 'text-sm font-black text-slate-800')
+                    ui.label(
+                        'VPS 换 IP 后，探针推送的源地址会和面板记录的不一致。开启后面板会自动校验'
+                        '（新 IP 的 SSH 端口通、旧 IP 不通），再更新服务器地址、Cloudflare A 记录、'
+                        '订阅节点引用，以及一键部署的 Hy2 / Snell / XHTTP 节点链接。'
+                        '客户端刷新订阅即可拿到新 IP。需要探针在线；经过 CDN / 代理上报时请关闭。'
+                    ).classes('text-xs text-slate-500 mb-2')
+                    legacy_auto_follow_switch = ui.switch(
+                        '自动跟随 VPS 的 IP 变化', value=bool(ADMIN_CONFIG.get('auto_follow_ip', True))
+                    )
+
+                with ui.column().classes('w-full'):
                     ui.label('🔄 批量更新探针').classes('text-sm font-black text-slate-200' if theme['is_dark'] else 'text-sm font-black text-slate-800')
                     ui.label(
                         '给所有服务器一次性安装 / 更新 agent。导入完整版（或另一台面板）的备份后'
@@ -863,6 +888,7 @@ def open_probe_settings_dialog_legacy():
 
             ADMIN_CONFIG['tg_bot_token'] = tg_token.value.strip()
             ADMIN_CONFIG['tg_chat_id'] = tg_id.value.strip()
+            ADMIN_CONFIG['auto_follow_ip'] = bool(legacy_auto_follow_switch.value)
 
             # 存秒数。probe_push_interval() 会再钳一次范围，所以这里不用校验；
             # 面板每次收到推送都会把这个值回给 agent，已装的探针下一轮就跟上，

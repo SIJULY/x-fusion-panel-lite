@@ -16,6 +16,7 @@ from urllib.parse import urlparse, urlunparse
 
 from app.core.logging import logger
 from app.core.state import NODES_DATA, PROBE_DATA_CACHE
+from app.services.custom_node_sync import sync_custom_node_hosts
 from app.utils.network import is_ip_literal
 
 
@@ -132,6 +133,11 @@ async def sync_server_domain_ip(srv, cf=None):
     if ssh_host and ssh_host != new_ip:
         logger.info(f"🔄 [域名IP同步] {srv.get('name', 'Unknown')} SSH Host 更新: {ssh_host} -> {new_ip}")
         srv['ssh_host'] = new_ip
+        updated = True
+
+    # 一键部署的 Hy2/Snell 等自定义节点把部署时的 IP 写死在 _raw_link 里，
+    # 机器换 IP 后必须一起改，否则订阅里下发的还是旧 IP
+    if sync_custom_node_hosts(srv, new_ip):
         updated = True
 
     return updated
