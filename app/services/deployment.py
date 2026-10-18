@@ -264,8 +264,11 @@ async def open_deploy_hysteria_dialog(server_conf, callback):
             safe_notify(f"❌ 无法解析 IP: {target_host}", "negative")
             return
 
+    cf_domain = str(server_conf.get('cf_primary_domain') or '').strip()
+    subtitle_text = f'服务器 IP: {real_ip} · 节点域名: {cf_domain}' if cf_domain else f'服务器 IP: {real_ip}'
+
     with ui.dialog() as d, ui.card().classes(_deploy_dialog_card()):
-        _deploy_dialog_header('bolt', '部署 Hysteria 2 (Surge 兼容版)', f'服务器 IP: {real_ip}')
+        _deploy_dialog_header('bolt', '部署 Hysteria 2 (Surge 兼容版)', subtitle_text)
 
         with ui.column().classes(_deploy_body()):
             with ui.element('div').classes(_deploy_field_box()):
@@ -327,6 +330,12 @@ async def open_deploy_hysteria_dialog(server_conf, callback):
                             if '#' in link:
                                 link = link.split('#')[0]
                             final_raw_link = f"{link}#{urllib.parse.quote(node_name)}"
+                            from app.services.custom_node_sync import rewrite_link_host, server_preferred_host
+                            preferred_host = server_preferred_host(server_conf, fallback_ip=real_ip)
+                            if preferred_host:
+                                final_raw_link, _ = rewrite_link_host(final_raw_link, preferred_host)
+                                if cf_domain:
+                                    log_area.push(f"🌐 已使用绑定主域名生成节点地址: {cf_domain}")
 
                             new_node = {
                                 "id": str(uuid.uuid4()),
@@ -369,10 +378,12 @@ async def open_deploy_hysteria_dialog(server_conf, callback):
 async def open_deploy_snell_dialog(server_conf, callback):
     # 解析目标 IP 作为兜底
     target_host = server_conf.get('ssh_host') or server_conf.get('url', '').replace('http://', '').replace('https://', '').split(':')[0]
+    cf_domain = str(server_conf.get('cf_primary_domain') or '').strip()
+    subtitle_text = f'目标服务器: {target_host} · 节点域名: {cf_domain}' if cf_domain else f'目标服务器: {target_host}'
     import random, string, uuid, urllib.parse
 
     with ui.dialog() as d, ui.card().classes(_deploy_dialog_card()):
-        _deploy_dialog_header('security', '部署 Snell 节点 (v5 最新版)', f'目标服务器: {target_host}')
+        _deploy_dialog_header('security', '部署 Snell 节点 (v5 最新版)', subtitle_text)
 
         with ui.column().classes(_deploy_body()):
             with ui.element('div').classes(_deploy_field_box()):
@@ -421,6 +432,12 @@ async def open_deploy_snell_dialog(server_conf, callback):
                             if '#' in link:
                                 link = link.split('#')[0]
                             final_raw_link = f"{link}#{urllib.parse.quote(custom_name)}"
+                            from app.services.custom_node_sync import rewrite_link_host, server_preferred_host
+                            preferred_host = server_preferred_host(server_conf, fallback_ip=target_host)
+                            if preferred_host:
+                                final_raw_link, _ = rewrite_link_host(final_raw_link, preferred_host)
+                                if cf_domain:
+                                    log_area.push(f"🌐 已使用绑定主域名生成节点地址: {cf_domain}")
 
                             new_node = {
                                 "id": str(uuid.uuid4()),

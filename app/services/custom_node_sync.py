@@ -1,17 +1,16 @@
-"""自定义节点（一键部署产生的 Hy2 / Snell / XHTTP）的主机地址校正。
+"""自定义节点（一键部署产生的 Hy2 / Snell / XHTTP）的主机地址同步。
 
-一键部署完成后，节点以 `_raw_link` 的形式存进服务器的 `custom_nodes`，链接里的
-主机是**部署当时**的公网 IP。订阅下发 / 复制链接时直接使用 `_raw_link`，
-所以机器在云厂商后台换了 IP、面板里的 `ssh_host` / `url` 也跟着更新之后，
-这些链接里的旧 IP 并不会自己变——节点就这样不通了。
+一键部署完成后，节点以 `_raw_link` 的形式存进服务器的 `custom_nodes`，脚本默认把
+**部署当时**的公网 IP 写进链接。为了做到「换 IP 不断联」：
+  1. 如果服务器绑定了 Cloudflare 主域名（`cf_primary_domain`），Hy2 / Snell 等直连
+     节点的 `_raw_link` 主机优先使用该主域名。这样 VPS 换 IP 后只要 DNS 解析更新
+     （面板自动跟随或用户改解析），客户端甚至无需刷新订阅即可无缝恢复连接。
+  2. 如果服务器未绑定主域名（或取消了主域名），则使用服务器当前公网 IP，并在 IP
+     变更时自动替换为新 IP。
 
-这里提供两个函数：
-  - `rewrite_link_host`：把分享链接里的主机换成新 IP（只处理 IP 字面量）。
-  - `sync_custom_node_hosts`：按服务器当前 IP 校正它名下所有自定义节点。幂等，
-    所以对「早就已经过期」的旧节点同样有效。
-
-只替换 IP 字面量、不碰域名：XHTTP 的链接里写的是优选域名，那不是机器 IP。
-`custom_nodes` 都是在本机上一键部署出来的，链接里的 IP 字面量就是本机 IP。
+注意：XHTTP 节点（`vless://uuid@优选域名:443...`）的外层主机是 CDN 优选域名，不是
+机器本身的地址，因此对非 `hy2://` / `hysteria2://` / `snell://` 协议，仅当链接里的主机
+是 IP 字面量时才做替换，绝不触碰优选域名。
 """
 
 import ipaddress
@@ -26,6 +25,20 @@ _LINK_RE = re.compile(r'^([a-zA-Z][a-zA-Z0-9+.\-]*://)([^@/?#]*@)?(\[[^\]]*\]|[^
 
 # vmess:// 的载荷是 base64，没有明文主机，不处理
 _SKIP_SCHEMES = ('vmess://',)
+
+# 直连型一键部署协议：链接里的 host 永远是这台 VPS 自己的地址（IP 或绑定的主域名），
+# 不会是第三方 CDN 优选域名，因此可以在 IP <-> 主域名 之间双向同步。
+_DIRECT_CUSTOM_SCHEMES = ('hy2://', 'hysteria2://', 'snell://')
+
+
+def _is_public_ip(ip_str):
+    if not ip_str or not is_ip_literal(ip_str):
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        return not (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_unspecified)
+    except ValueError:
+        return False
 
 
 def server_current_ip(srv):
@@ -42,15 +55,37 @@ def server_current_ip(srv):
     return ''
 
 
-def rewrite_link_host(link, new_ip):
-    """把分享链接的主机换成 new_ip。返回 (新链接, 是否改动)。
-
-    仅当链接里的主机是 IP 字面量且与 new_ip 不同时才替换；域名、vmess、
-    无法解析的链接原样返回。
+def server_preferred_host(srv, fallback_ip=None):
+    """自定义节点对外应使用的主机名：
+    1. 优先使用服务器绑定的 `cf_primary_domain`（套了域名就用域名）；
+    2. 未绑定主域名时，使用 `fallback_ip` 或服务器当前的公网 IP。
     """
-    if not isinstance(link, str) or not link or not new_ip:
+    if not isinstance(srv, dict):
+        return ''
+    cf_domain = str(srv.get('cf_primary_domain') or '').strip().strip('[]')
+    if cf_domain:
+        return cf_domain
+
+    ip_candidate = str(fallback_ip or server_current_ip(srv) or '').strip().strip('[]')
+    if _is_public_ip(ip_candidate):
+        return ip_candidate
+    return ''
+
+
+def rewrite_link_host(link, new_host):
+    """把分享链接的主机换成 new_host（可以是主域名，也可以是公网 IP）。
+    返回 (新链接, 是否改动)。
+
+    规则：
+      - `hy2://` / `hysteria2://` / `snell://`：其 host 必然是 VPS 自身地址，
+        无论当前是 IP 还是旧主域名，都允许替换成 `new_host`（新主域名或当前 IP）。
+      - 其它协议（如 `vless://`）：仅当链接当前 host 是 IP 字面量时才替换，
+        绝不碰 XHTTP 等写入的 CDN 优选域名。
+    """
+    if not isinstance(link, str) or not link or not new_host:
         return link, False
-    if link.lower().startswith(_SKIP_SCHEMES):
+    lower = link.lower()
+    if lower.startswith(_SKIP_SCHEMES):
         return link, False
 
     m = _LINK_RE.match(link)
@@ -59,25 +94,35 @@ def rewrite_link_host(link, new_ip):
     scheme, userinfo, host, port, rest = m.groups()
 
     bare = host.strip('[]')
-    if not bare or not is_ip_literal(bare) or bare == new_ip:
+    target = str(new_host).strip().strip('[]')
+    if not bare or not target or bare == target:
         return link, False
 
-    # 只在同一 IP 版本之间替换：链接是 IPv4、新地址是 IPv6（或反过来）时，
-    # 说明 SSH 走的不是节点对外的那个地址，硬换只会把好节点改坏
-    try:
-        if ipaddress.ip_address(bare).version != ipaddress.ip_address(new_ip).version:
+    is_direct_scheme = lower.startswith(_DIRECT_CUSTOM_SCHEMES)
+    bare_is_ip = is_ip_literal(bare)
+    target_is_ip = is_ip_literal(target)
+
+    # 非 Hy2/Snell 节点，若原本写的是域名（例如 XHTTP 的优选域名），绝不替换
+    if not is_direct_scheme and not bare_is_ip:
+        return link, False
+
+    # 如果两边都是 IP 字面量，保持同 IP 协议族（IPv4 <-> IPv4, IPv6 <-> IPv6）才替换
+    if bare_is_ip and target_is_ip:
+        try:
+            if ipaddress.ip_address(bare).version != ipaddress.ip_address(target).version:
+                return link, False
+        except ValueError:
             return link, False
-    except ValueError:
-        return link, False
 
-    new_host = f'[{new_ip}]' if ':' in new_ip else new_ip
-    return f"{scheme}{userinfo or ''}{new_host}{port or ''}{rest}", True
+    formatted_host = f'[{target}]' if (target_is_ip and ':' in target) else target
+    return f"{scheme}{userinfo or ''}{formatted_host}{port or ''}{rest}", True
 
 
 def sync_custom_node_hosts(srv, new_ip=None):
-    """校正单台服务器 `custom_nodes` 里 `_raw_link` 的 IP。返回改动的节点数。
+    """校正单台服务器 `custom_nodes` 里 `_raw_link` 的主机地址。返回改动的节点数。
 
-    `new_ip` 不传时取服务器当前 IP；拿不到 IP（纯域名服务器）就什么都不做。
+    - 若服务器绑定了 `cf_primary_domain`，节点主机统一同步为该主域名；
+    - 若未绑定主域名，则同步为 `new_ip`（未传时取服务器当前公网 IP）。
     **不落盘**——调用方负责 `save_single_server` / `save_servers`。
     """
     if not isinstance(srv, dict):
@@ -86,26 +131,20 @@ def sync_custom_node_hosts(srv, new_ip=None):
     if not isinstance(nodes, list) or not nodes:
         return 0
 
-    new_ip = (new_ip or server_current_ip(srv) or '').strip().strip('[]')
-    if not new_ip or not is_ip_literal(new_ip):
-        return 0
-    # SSH 主机是内网 / 回环地址时（走 VPN、跳板、NAT），它不是节点对外的地址，不能拿来改链接
-    try:
-        addr = ipaddress.ip_address(new_ip)
-        if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_unspecified:
-            return 0
-    except ValueError:
+    target_host = server_preferred_host(srv, fallback_ip=new_ip)
+    if not target_host:
         return 0
 
     changed = 0
     for node in nodes:
         if not isinstance(node, dict):
             continue
-        new_link, ok = rewrite_link_host(node.get('_raw_link'), new_ip)
+        old_link = node.get('_raw_link')
+        new_link, ok = rewrite_link_host(old_link, target_host)
         if ok:
             logger.info(
-                f"🔄 [自定义节点IP同步] {srv.get('name', 'Unknown')} / {node.get('remark', '--')}: "
-                f"{extract_host(node.get('_raw_link'))} -> {new_ip}"
+                f"🔄 [自定义节点地址同步] {srv.get('name', 'Unknown')} / {node.get('remark', '--')}: "
+                f"{extract_host(old_link)} -> {target_host}"
             )
             node['_raw_link'] = new_link
             changed += 1
@@ -120,5 +159,6 @@ def sync_all_custom_node_hosts():
             if sync_custom_node_hosts(srv):
                 touched.append(srv)
         except Exception as e:
-            logger.warning(f"⚠️ [自定义节点IP同步] {srv.get('name', '--') if isinstance(srv, dict) else '--'} 跳过: {e}")
+            logger.warning(f"⚠️ [自定义节点地址同步] {srv.get('name', '--') if isinstance(srv, dict) else '--'} 跳过: {e}")
     return touched
+

@@ -11,6 +11,17 @@ DOMAIN_IP_SYNC_INTERVAL_SECONDS = 60
 
 
 async def startup_sequence():
+    try:
+        from app.services.custom_node_sync import sync_all_custom_node_hosts
+        from app.storage.repositories import save_servers
+
+        touched = sync_all_custom_node_hosts()
+        if touched:
+            await save_servers()
+            logger.info(f"🔄 [自定义节点地址同步] 启动时已自动同步 {len(touched)} 台服务器的节点域名/IP")
+    except Exception as e:
+        logger.warning(f"⚠️ [自定义节点地址同步] 启动同步跳过: {e}")
+
     scheduler.add_job(job_monitor_status, 'interval', seconds=120, id='status_monitor', replace_existing=True, max_instances=1)
     scheduler.add_job(
         job_sync_domain_ips,

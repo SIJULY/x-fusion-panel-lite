@@ -678,7 +678,9 @@ PY'''
                                     if full_domain.startswith('.'):
                                         full_domain = full_domain[1:]
                                     server_conf['cf_primary_domain'] = full_domain
-                                    
+                                    from app.services.custom_node_sync import sync_custom_node_hosts
+                                    sync_custom_node_hosts(server_conf)
+
                                     await save_single_server(server_conf)
                                     
                                 safe_notify('Cloudflare A 记录已保存', 'positive')
@@ -1841,7 +1843,9 @@ PY'''
                                                             if not is_primary:
                                                                 async def set_primary(domain):
                                                                     server_conf['cf_primary_domain'] = domain
-                                                                    
+                                                                    from app.services.custom_node_sync import sync_custom_node_hosts
+                                                                    sync_custom_node_hosts(server_conf)
+
                                                                     await save_single_server(server_conf)
                                                                     from app.ui.common.notifications import safe_notify
                                                                     safe_notify(f"已设置 {domain} 为主域名", "positive")
@@ -1856,7 +1860,9 @@ PY'''
                                                             else:
                                                                 async def unset_primary(domain):
                                                                     server_conf['cf_primary_domain'] = ""
-                                                                    
+                                                                    from app.services.custom_node_sync import sync_custom_node_hosts
+                                                                    sync_custom_node_hosts(server_conf)
+
                                                                     await save_single_server(server_conf)
                                                                     from app.ui.common.notifications import safe_notify
                                                                     safe_notify(f"已取消 {domain} 为主域名", "info")
