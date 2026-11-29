@@ -55,21 +55,22 @@ def _is_public(addr):
 def pick_client_ip(request):
     """取探针请求的公网源 IP；拿不到可信的公网地址时返回空串。
 
-    直连时用 TCP 对端地址。对端是内网 / 回环（说明前面有 Nginx、Docker 网关等
-    反向代理）时，才采信 X-Forwarded-For，并且取**最后一项**——那是离面板最近的
-    一层代理追加的，探针自己伪造的内容只会出现在前面。
+    面板跑在 Docker 里、前面还有 Caddy：Caddy 以宿主机公网 IP 反向代理到
+    面板端口，直连对端（request.client.host）经宿主机 hairpin NAT 后恒等于
+    面板本机公网 IP，根本不是探针的 IP——以前这里优先采信对端，就是 DNS 被
+    反复改成面板本机 IP 的根因。真实客户端 IP 由 Caddy 写在 X-Forwarded-For
+    里，因此优先取 XFF 的**第一项**（原始客户端；代理链上后加的项只会出现在
+    后面），XFF 为空时才回落到对端地址。
     """
     try:
+        xff = request.headers.get('X-Forwarded-For', '') or ''
+        for part in (p.strip() for p in xff.split(',') if p.strip()):
+            cand = _parse_ip(part)
+            if _is_public(cand):
+                return str(cand)
         peer = _parse_ip(request.client.host if request.client else '')
         if _is_public(peer):
             return str(peer)
-        if peer is not None and (peer.is_private or peer.is_loopback):
-            xff = request.headers.get('X-Forwarded-For', '')
-            parts = [p.strip() for p in xff.split(',') if p.strip()]
-            if parts:
-                cand = _parse_ip(parts[-1])
-                if _is_public(cand):
-                    return str(cand)
     except Exception:
         pass
     return ''
