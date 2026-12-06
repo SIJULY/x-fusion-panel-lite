@@ -129,6 +129,75 @@ async def _call_converter(params):
     except Exception as e:
         return None, f"SubConverter Error: {e}"
 
+def _apply_hy2_port_hopping(content, resolved):
+    """给 subconverter 吐出的 Clash YAML 补上 HY2 端口跳跃。
+
+    根因（2026-12-06 实测）：节点数据里 HY2 的 port 字段本身就是
+    "20000-50000" 这样的范围，Surge 那条路读这个字段出 port-hopping；
+    但 _raw_link（hy2://...）里跳跃信息只在 mport=20000-50000 查询参数里，
+    subconverter 不认 mport，只按 URL 里的单端口出 port/ports，
+    所以 Clash 订阅里所有 HY2 节点都成了固定单端口。这里按节点名把
+    port 字段的范围写回 ports，port 保持 subconverter 给的单端口
+    （与本地 FlClash 配置 port=单端口、ports=范围的写法一致）。
+    只改 Clash 系输出、只改带范围的 HY2 节点；解析失败或无匹配时原样返回。
+    """
+    try:
+        import yaml
+    except Exception:
+        return content
+    try:
+        ranges = {}
+        for item in resolved or []:
+            node = (item or {}).get('node') or {}
+            if node.get('protocol') != 'hysteria2':
+                continue
+            port = str(node.get('port') or '')
+            if '-' not in port:
+                continue
+            names = set()
+            for k in ('final_name', 'original_name'):
+                v = (item or {}).get(k)
+                if v:
+                    names.add(str(v))
+            if node.get('remark'):
+                names.add(str(node.get('remark')))
+            # _raw_link 末尾的 #fragment 才是 subconverter 实际用的名字
+            # （如 Hy2-.56 的 remark 是 Oracle|🇬🇧伦敦-ARM-1，但链接名是 Hy2-.56）
+            raw = str(node.get('_raw_link') or '')
+            if '#' in raw:
+                try:
+                    from urllib.parse import unquote
+                    frag = unquote(raw.split('#', 1)[1])
+                    if frag:
+                        names.add(frag)
+                except Exception:
+                    pass
+            for n in names:
+                ranges[n] = port
+        if not ranges:
+            return content
+        data = yaml.safe_load(content)
+        if not isinstance(data, dict):
+            return content
+        proxies = data.get('proxies')
+        if not isinstance(proxies, list):
+            return content
+        changed = 0
+        for p in proxies:
+            if not isinstance(p, dict) or p.get('type') != 'hysteria2':
+                continue
+            rng = ranges.get(str(p.get('name') or ''))
+            if rng and str(p.get('ports')) != rng:
+                p['ports'] = rng
+                changed += 1
+        if not changed:
+            return content
+        out = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+        return out.encode('utf-8')
+    except Exception as e:
+        logger.warning(f"[订阅] HY2 端口跳跃补写失败，已回落原始内容: {e}")
+        return content
+
 
 async def sub_handler(token: str, request: Request = None):
     """原始订阅出口。按客户端 UA 自动返回对应格式，认不出来就给 base64。"""
@@ -194,6 +263,9 @@ async def sub_handler(token: str, request: Request = None):
         # 摸不着头脑。回落 base64 至少维持改造前的行为。
         logger.warning(f"⚠️ [订阅] UA 自适应转换失败，已回落 base64 ({target}): {error}")
         return _plain(b64, userinfo)
+
+    if target in ('clash', 'clashr'):
+        content = _apply_hy2_port_hopping(content, resolved)
 
     return Response(content, media_type="text/plain; charset=utf-8",
                     headers={'subscription-userinfo': userinfo} if userinfo else None)
@@ -323,6 +395,9 @@ async def short_sub_handler(target: str, token: str, request: Request):
         )
         if error:
             return Response(error, status_code=502)
+
+        if target in ('clash', 'clashr'):
+            content = _apply_hy2_port_hopping(content, resolved)
 
         return Response(content, media_type="text/plain; charset=utf-8",
                         headers={'subscription-userinfo': userinfo} if userinfo else None)

@@ -930,6 +930,11 @@ def _egern_from_hy2_link(raw_link, remark):
         node['port_hopping'] = port_raw
     else:
         node['port'] = _egern_int(port_raw, 443)
+        # mport 查询参数同样表示端口跳跃范围（如 mport=20000-50000）：
+        # 链接里单端口 + mport 时也要出 port_hopping，否则 Egern 只拿单端口。
+        mport = q.get('mport') or ''
+        if '-' in mport:
+            node['port_hopping'] = mport
     node['auth'] = password
     node['udp_relay'] = True
     if sni:
