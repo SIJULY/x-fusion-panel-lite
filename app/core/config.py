@@ -328,15 +328,34 @@ openssl req -x509 -nodes -newkey ec:<(openssl ecparam -name prime256v1) \
   -out /etc/hysteria/server.crt \
   -subj "/CN=$SNI" \
   -days 3650
-chown hysteria /etc/hysteria/server.key
-chown hysteria /etc/hysteria/server.crt
-
-# 4. 端口检测 (现在有了 net-tools，这里就不会报错了)
-HY2_PORT=443
-if netstat -ulpn | grep -q ":443 "; then
-    echo "⚠️ UDP 443 占用，切换至 8443"
-    HY2_PORT=8443
+id hysteria >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin hysteria 2>/dev/null || useradd -r -M -s /sbin/nologin hysteria
+chown hysteria:hysteria /etc/hysteria/server.key /etc/hysteria/server.crt
+chmod 600 /etc/hysteria/server.key
+chmod 644 /etc/hysteria/server.crt
+if [ ! -s /etc/hysteria/server.crt ] || [ ! -s /etc/hysteria/server.key ]; then
+    echo "❌ 证书生成失败"
+    ls -l /etc/hysteria
+    echo "HYSTERIA_DEPLOY_FAILED"
+    exit 0
 fi
+
+# 4. 端口检测: 依次试候选端口, 找到第一个空闲 UDP 端口 (443 被占切 8443, 8443 也被占继续往后找)
+HY2_PORT=""
+for CANDIDATE in 443 8443 10443 11443 12443 13443 14443 15443 16443 17443 18443 19443; do
+    if netstat -uln 2>/dev/null | grep -qE "[:.]$CANDIDATE[[:space:]]"; then
+        echo "⚠️ UDP $CANDIDATE 占用，继续找空闲端口"
+    else
+        HY2_PORT=$CANDIDATE
+        break
+    fi
+done
+if [ -z "$HY2_PORT" ]; then
+    echo "❌ 候选 UDP 端口全部被占用"
+    netstat -ulpn 2>/dev/null
+    echo "HYSTERIA_DEPLOY_FAILED"
+    exit 0
+fi
+echo "✅ Hysteria 将监听 UDP $HY2_PORT"
 
 # 5. 写入配置
 cat << EOF > /etc/hysteria/config.yaml
@@ -358,11 +377,18 @@ quic:
   initConnReceiveWindow: 67108864
   maxConnReceiveWindow: 67108864
 EOF
+chown hysteria:hysteria /etc/hysteria /etc/hysteria/config.yaml
+chmod 750 /etc/hysteria
+chmod 600 /etc/hysteria/config.yaml
 
 # 6. 端口跳跃 (iptables 转发)
 if [ "$ENABLE_PORT_HOPPING" == "true" ]; then
-    # 清理旧规则
-    iptables -t nat -D PREROUTING -p udp --dport $PORT_RANGE_START:$PORT_RANGE_END -j REDIRECT --to-ports $HY2_PORT 2>/dev/null || true
+    # 清理旧规则 (含以前部署用的其他监听端口, 残留规则会抢先转发到旧端口)
+    for OLD_PORT in 443 8443 10443 11443 12443 13443 14443 15443 16443 17443 18443 19443; do
+        while iptables -t nat -C PREROUTING -p udp --dport $PORT_RANGE_START:$PORT_RANGE_END -j REDIRECT --to-ports $OLD_PORT 2>/dev/null; do
+            iptables -t nat -D PREROUTING -p udp --dport $PORT_RANGE_START:$PORT_RANGE_END -j REDIRECT --to-ports $OLD_PORT 2>/dev/null || break
+        done
+    done
     # 添加新规则 (不限制网卡，强制生效)
     iptables -t nat -A PREROUTING -p udp --dport $PORT_RANGE_START:$PORT_RANGE_END -j REDIRECT --to-ports $HY2_PORT
     
@@ -373,6 +399,7 @@ if [ "$ENABLE_PORT_HOPPING" == "true" ]; then
 fi
 
 # 7. 启动
+systemctl reset-failed hysteria-server.service 2>/dev/null || true
 systemctl enable --now hysteria-server.service
 sleep 2
 
@@ -397,6 +424,17 @@ if systemctl is-active --quiet hysteria-server.service; then
     echo "HYSTERIA_DEPLOY_SUCCESS_LINK: $LINK"
 else
     echo "HYSTERIA_DEPLOY_FAILED"
+    echo "----- systemctl status hysteria-server -----"
+    systemctl status hysteria-server.service --no-pager -l 2>&1 | head -n 30
+    echo "----- journalctl -u hysteria-server (最近 50 行) -----"
+    journalctl -u hysteria-server.service -n 50 --no-pager 2>&1
+    echo "----- UDP 监听 -----"
+    netstat -ulpn 2>/dev/null
+    echo "----- /etc/hysteria -----"
+    ls -l /etc/hysteria
+    grep '^listen' /etc/hysteria/config.yaml
+    echo "----- iptables 跳跃规则 -----"
+    iptables -t nat -S PREROUTING 2>/dev/null | grep REDIRECT || echo "(无 REDIRECT 规则)"
 fi
 """
 
